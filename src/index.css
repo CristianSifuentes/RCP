@@ -1,0 +1,245 @@
+/* ============================================================
+   React Rendering Lab — styles
+   The one rule that matters pedagogically lives in the
+   ".render-flash" block: it is the visual heartbeat of a render.
+   ============================================================ */
+
+:root {
+  --bg: #0d1117;
+  --panel: #161b22;
+  --card: #1c2330;
+  --border: #2d3648;
+  --text: #e6edf3;
+  --muted: #8b949e;
+  --flash: #ffc857;
+  --app-c: #a78bfa;
+  --header-c: #60a5fa;
+  --navbar-c: #34d399;
+  --section-c: #f472b6;
+  --list-c: #fb923c;
+  --footer-c: #22d3ee;
+  --good: #34d399;
+  --bad: #f87171;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.45;
+}
+
+.app {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 16px;
+  padding: 16px;
+  max-width: 1400px;
+  margin: 0 auto;
+  min-height: 100vh;
+  align-items: start;
+}
+
+@media (max-width: 980px) {
+  .app { grid-template-columns: 1fr; }
+  .render-monitor { position: static; max-height: 40vh; }
+}
+
+/* ---------- component cards ---------- */
+
+.component-card {
+  position: relative;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: 10px;
+  padding: 18px 16px 14px;
+  margin-bottom: 12px;
+}
+
+.card-app      { border-left-color: var(--app-c);    background: var(--panel); padding: 14px; }
+.card-header   { border-left-color: var(--header-c); }
+.card-navbar   { border-left-color: var(--navbar-c); }
+.card-section  { border-left-color: var(--section-c); }
+.card-list     { border-left-color: var(--list-c); margin-top: 14px; }
+.card-footer   { border-left-color: var(--footer-c); margin-bottom: 0; }
+
+/* ============================================================
+   THE FLASH — applied by useFlashOnRender after every commit.
+   If a card doesn't flash, React skipped that component.
+   ============================================================ */
+@keyframes render-flash {
+  0%   { box-shadow: 0 0 0 3px var(--flash), inset 0 0 40px rgba(255, 200, 87, 0.18); }
+  100% { box-shadow: 0 0 0 3px transparent, inset 0 0 40px transparent; }
+}
+
+.render-flash { animation: render-flash 0.55s ease-out; }
+
+/* ---------- render badge ---------- */
+
+.render-badge {
+  position: absolute;
+  top: -9px;
+  right: 10px;
+  display: inline-flex;
+  gap: 6px;
+  font-size: 11px;
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 10px;
+}
+
+.render-badge-name { font-weight: 700; }
+.render-badge-count { color: var(--muted); }
+
+/* ---------- toolbar / control panel ---------- */
+
+.app-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; padding-top: 6px; }
+
+.control-panel { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+
+.mode-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.mode-switch input { width: 40px; height: 20px; accent-color: var(--good); cursor: pointer; }
+.mode-label { color: var(--muted); }
+.mode-label.active-bad { color: var(--bad); font-weight: 700; }
+.mode-label.active-good { color: var(--good); font-weight: 700; }
+
+button {
+  background: #21293a;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 12px;
+  font-size: 13px;
+  cursor: pointer;
+}
+button:hover { border-color: var(--muted); }
+
+.force-btn { border-color: var(--app-c); }
+
+/* ---------- header / navbar / footer ---------- */
+
+h1 { margin: 0 0 4px; font-size: 24px; }
+h2 { margin: 0 0 12px; font-size: 16px; }
+.muted { color: var(--muted); margin: 0; }
+.small { font-size: 12px; }
+
+.card-navbar ul { display: flex; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.nav-link { text-transform: capitalize; }
+.nav-link.active { border-color: var(--navbar-c); color: var(--navbar-c); font-weight: 700; }
+
+.footer-link { color: var(--footer-c); }
+
+/* ---------- form ---------- */
+
+.lab-form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
+.lab-form label, .list-controls label {
+  display: flex; flex-direction: column; gap: 4px;
+  font-size: 12px; color: var(--muted);
+}
+.lab-form label:nth-child(n+3) { grid-column: span 1; }
+.lab-form label:last-child { grid-column: 1 / -1; }
+
+input, select, textarea {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 14px;
+  font-family: inherit;
+}
+input:focus, select:focus, textarea:focus { outline: 2px solid var(--section-c); border-color: transparent; }
+
+.list-controls { display: flex; align-items: flex-end; gap: 12px; margin-top: 14px; }
+.list-controls label { flex: 1; }
+.list-controls input:focus { outline-color: var(--list-c); }
+
+/* ---------- expensive list ---------- */
+
+.list-stats { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.stat {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 8px;
+  color: var(--muted);
+}
+.stat-hot { color: var(--flash); border-color: var(--flash); }
+
+.big-list {
+  list-style: none; margin: 0; padding: 0;
+  max-height: 220px; overflow-y: auto;
+  border: 1px solid var(--border); border-radius: 8px;
+}
+.big-list li {
+  display: flex; gap: 10px; justify-content: space-between;
+  padding: 4px 10px; font-size: 12px;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  border-bottom: 1px solid #202838;
+}
+.big-list li:last-child { border-bottom: none; }
+.item-name { flex: 1; }
+.item-price { color: var(--list-c); }
+.item-rating { color: var(--muted); }
+
+/* ---------- render monitor ---------- */
+
+.render-monitor {
+  position: sticky;
+  top: 16px;
+  background: #0a0e14;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  max-height: calc(100vh - 32px);
+  display: flex;
+  flex-direction: column;
+}
+
+.monitor-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.monitor-header h2 { margin: 0; font-size: 15px; }
+
+.monitor-counts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 10px; }
+.count-chip {
+  display: flex; flex-direction: column; align-items: center;
+  border: 1px solid var(--border); border-radius: 8px;
+  padding: 4px 2px; font-size: 11px;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+}
+.count-chip strong { font-size: 15px; }
+.chip-app          { color: var(--app-c); }
+.chip-header       { color: var(--header-c); }
+.chip-navbar       { color: var(--navbar-c); }
+.chip-section      { color: var(--section-c); }
+.chip-expensivelist{ color: var(--list-c); }
+.chip-footer       { color: var(--footer-c); }
+
+.monitor-log {
+  list-style: none; margin: 0; padding: 0;
+  overflow-y: auto; flex: 1;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+.log-entry { display: flex; gap: 8px; padding: 2px 4px; border-bottom: 1px solid #131a24; }
+.log-time { color: var(--muted); flex-shrink: 0; }
+.log-name { font-weight: 700; flex-shrink: 0; min-width: 84px; }
+.log-detail { color: var(--muted); overflow-wrap: anywhere; }
+.log-note { color: #b8c0cc; }
+.log-empty { color: var(--muted); padding: 8px 4px; }
+
+.entry-app           .log-name { color: var(--app-c); }
+.entry-header        .log-name { color: var(--header-c); }
+.entry-navbar        .log-name { color: var(--navbar-c); }
+.entry-section       .log-name { color: var(--section-c); }
+.entry-expensivelist .log-name { color: var(--list-c); }
+.entry-footer        .log-name { color: var(--footer-c); }
+
+.monitor-self { margin: 8px 0 0; }

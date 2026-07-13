@@ -1,86 +1,322 @@
-# ⚡ React Rendering Lab
+# React Rendering Lab (RCP)
 
-An interactive lab to **see** — not just read about — how React's rendering engine works: the Virtual DOM, reconciliation (the diffing algorithm), render cascades, and the memoization tools (`React.memo`, `useMemo`, `useCallback`) that tame them.
+An interactive, instrumented React 18 application that makes the renderer's invisible decisions visible: the Virtual DOM, reconciliation, the render cascade, and the exact mechanics of `React.memo`, `useCallback`, and `useMemo` — how performance works when rendering only specific components.
 
-Every component on screen **flashes with an amber ring the instant it re-renders**, carries a live render counter, and reports to an on-screen **Render Monitor** (a console with millisecond timestamps). Flip one switch and watch the exact same UI go from "everything re-renders on every keystroke" to "only what changed re-renders."
+![Language](https://img.shields.io/badge/language-JavaScript-f7df1e)
+![React](https://img.shields.io/badge/react-18.3-61dafb)
+![Build](https://img.shields.io/badge/build-Vite-646cff)
+![License](https://img.shields.io/badge/license-Apache--2.0-blue)
 
-## Quick start
+## Table of Contents
+
+- [Overview](#overview)
+- [Mental Model](#mental-model)
+- [Repository Structure](#repository-structure)
+- [Core Concepts / Deep Dive](#core-concepts--deep-dive)
+  - [App.jsx — the single owner of state](#appjsx--the-single-owner-of-state)
+  - [Header.jsx — the cascade, and React.memo](#headerjsx--the-cascade-and-reactmemo)
+  - [Navbar.jsx — memo plus function props](#navbarjsx--memo-plus-function-props)
+  - [Footer.jsx — referential identity of non-primitive props](#footerjsx--referential-identity-of-non-primitive-props)
+  - [Section.jsx — memo cannot skip real work](#sectionjsx--memo-cannot-skip-real-work)
+  - [ExpensiveList.jsx — useMemo as a computation cache](#expensivelistjsx--usememo-as-a-computation-cache)
+  - [useRenderCount.js and useFlashOnRender.js — making renders observable](#userendercountjs-and-useflashonrenderjs--making-renders-observable)
+  - [renderLog.js and RenderMonitor.jsx — an external store via useSyncExternalStore](#renderlogjs-and-rendermonitorjsx--an-external-store-via-usesyncexternalstore)
+  - [main.jsx — why StrictMode is deliberately off](#mainjsx--why-strictmode-is-deliberately-off)
+- [Getting Started](#getting-started)
+- [React Compiler and the Future of Manual Memoization](#react-compiler-and-the-future-of-manual-memoization)
+- [Further Reading / Related Repos](#further-reading--related-repos)
+
+## Overview
+
+Most explanations of React rendering performance are theoretical: a diagram of a fiber tree, a paragraph about "shallow comparison," a code snippet you're told to trust. This repository takes a different approach — every component on screen **flashes with an amber ring the instant it re-renders**, carries a live per-component render counter, and reports to an on-screen **Render Monitor** with millisecond-precision timestamps. A single switch (`optimized` state in `src/App.jsx`) swaps every top-level child between its plain version and its `React.memo`-wrapped counterpart, so you can toggle the exact same UI between "everything re-renders on every keystroke" and "only what actually changed re-renders" — and watch the difference happen in real time rather than reading about it.
+
+Concretely, the app demonstrates:
+
+- **The Virtual DOM and reconciliation** — why React diffs JS objects instead of touching the DOM directly, and how the diffing algorithm decides between updating a node in place, tearing it down and remounting, or matching list items by `key`.
+- **The render cascade** — why children re-render by default whenever their parent re-renders, regardless of whether their own props changed.
+- **`React.memo`** — a shallow prop-equality gate that can stop the cascade at a subtree boundary.
+- **Referential equality traps** — how `useCallback`, module-level constant arrays, and unstable inline literals determine whether `memo` actually does anything.
+- **`useMemo`** — caching an expensive computation's *result* inside a render that is already happening, as distinct from `memo`, which skips the render itself.
+- **`useSyncExternalStore`** — the sanctioned way to observe renders (a render log) without the observation itself causing more renders.
+
+There is no backend and no state management library — just React 18 and Vite — so everything you observe is React's native, un-abstracted behavior.
+
+## Mental Model
+
+The component tree is fixed; what changes between **Unoptimized** and **Optimized** mode is which element *type* each position in the tree holds (`Header` vs. `MemoHeader`, etc., swapped in `src/App.jsx`) and whether the handlers passed down are referentially stable (`useCallback`) or freshly created on every render.
+
+```mermaid
+flowchart TB
+    subgraph State["App.jsx — owns ALL state"]
+        S0["setForm / setQuery / setSortAsc /\nsetActiveLink / forceRender"]
+    end
+
+    S0 -->|"re-run App on every keystroke"| App["App()"]
+
+    App --> CP["ControlPanel\n(always plain — presentational)"]
+    App --> H["Header / MemoHeader\nprops: title, subtitle — NEVER change"]
+    App --> N["Navbar / MemoNavbar\nprops: activeLink, onNavigate"]
+    App --> SEC["Section / MemoSection\nprops: form, query, sortAsc — CHANGE every keystroke"]
+    App --> F["Footer / MemoFooter\nprops: appName — NEVER changes"]
+    App -.->|"external store, not props"| RM["RenderMonitor\nuseSyncExternalStore(renderLog)"]
+
+    SEC --> EL["ExpensiveList / MemoExpensiveList\nuseMemo([query, sortAsc]) caches\nfilter+sort of 2,000 items"]
+
+    classDef cascade fill:#ffdca8,stroke:#b8730a,color:#3a2100;
+    classDef isolated fill:#c9f2d8,stroke:#1f9d55,color:#0b3a1f;
+    classDef alwaysRenders fill:#ffd0d0,stroke:#c0392b,color:#4a0f0f;
+    classDef store fill:#dcd6f7,stroke:#6c5ce7,color:#241b4d;
+
+    class H,N,F cascade
+    class SEC,EL alwaysRenders
+    class RM store
+
+    %% Optimized mode note
+    note1["Optimized mode: memo() shallow-compares props.\nIdentical props -> subtree skipped entirely (green path).\nGenuinely changed props (Section's form/query, Navbar's\nactiveLink) still render (red path) — memo skips\nredundant work, never real work."]
+```
+
+Read the diagram as two overlaid worlds sharing one tree shape:
+
+- **Unoptimized mode** — every keystroke in `Section`'s form re-runs `App`, and `App` re-runs *every* child unconditionally (the orange/red nodes all flash). React has to run `Header`, `Navbar`, and `Footer` to *discover* their output didn't change; the Virtual DOM diff then finds zero real-DOM mutations for them, but the render work already happened.
+- **Optimized mode** — `Header`, `Navbar`, and `Footer` become their `memo()`-wrapped versions. Their props are unchanged (or, for `Footer`'s link array, a module-level constant with a stable reference), so `memo`'s shallow comparison short-circuits the render before it starts — the cascade stops one level below `App`. `Section` and `ExpensiveList` (red) render regardless of mode when their own props genuinely change, because `memo` cannot skip work that is actually necessary.
+
+## Repository Structure
+
+```
+RCP/
+├── index.html                    Vite entry HTML — mounts #root
+├── package.json                  react-rendering-lab — scripts: dev / build / preview
+├── vite.config.js                Vite + @vitejs/plugin-react
+├── LICENSE                       Apache License 2.0
+└── src/
+    ├── main.jsx                  createRoot().render(<App />) — StrictMode intentionally OFF
+    ├── App.jsx                   Owns ALL state; the optimized/unoptimized element-type swap
+    ├── index.css                 Card layout, render-flash animation, monitor styling
+    ├── components/
+    │   ├── ControlPanel.jsx      Unoptimized/Optimized switch + "Force re-render" button
+    │   ├── Header.jsx            memo() showcase — static props, exports Header + MemoHeader
+    │   ├── Navbar.jsx            memo() + function-prop showcase, exports Navbar + MemoNavbar
+    │   ├── Section.jsx           The controlled form; props change every keystroke by design
+    │   ├── ExpensiveList.jsx     useMemo showcase — filters/sorts 2,000 synthetic items
+    │   ├── Footer.jsx            Module-level constant array — stable reference for memo
+    │   ├── RenderBadge.jsx       Presentational "renders: N" label used by every card
+    │   └── RenderMonitor.jsx     Live console fed by useSyncExternalStore
+    ├── hooks/
+    │   ├── useRenderCount.js     Ref-based render counter + reports to the external log
+    │   └── useFlashOnRender.js   Effect-with-no-deps that restarts a CSS flash on every commit
+    └── lib/
+        └── renderLog.js          The external store: subscribe / getSnapshot / logRender / logEvent
+```
+
+Every concept anchor in the source is tagged with a `[CONCEPT: …]` comment — `grep -rn "CONCEPT" src/` lists all of them in place.
+
+## Core Concepts / Deep Dive
+
+### App.jsx — the single owner of state
+
+All state — `optimized`, `activeLink`, `form`, `query`, `sortAsc`, and an unused `forceRender` counter — lives in `App`. This is deliberate: every `setState` anywhere in the lab re-runs `App`, which is the trigger for the render cascade under discussion.
+
+```jsx
+const H = optimized ? MemoHeader : Header;
+const N = optimized ? MemoNavbar : Navbar;
+const S = optimized ? MemoSection : Section;
+const F = optimized ? MemoFooter : Footer;
+```
+
+This is the mechanism behind the whole lab. `Header` and `MemoHeader` are **different component types** as far as React's reconciler is concerned (`memo()` returns a distinct object wrapping the original). Flipping the switch changes which type occupies each position in the tree, which is a *type* change during reconciliation — not a props update. React tears down the old subtree and mounts a fresh one, which is why each card's local render badge (backed by a `useRef` counter) resets to 1 on toggle, while the `RenderMonitor`'s cumulative counts (backed by the external store) keep climbing.
+
+`App.jsx` also carries two versions of every event handler:
+
+```jsx
+const handleFieldChangeUnstable = (e) =>
+  setForm((f) => ({ ...f, [e.target.name]: e.target.value }));
+const handleFieldChangeStable = useCallback(
+  (e) => setForm((f) => ({ ...f, [e.target.name]: e.target.value })),
+  []
+);
+```
+
+The "unstable" version is a fresh function object on every `App` render — passing it to a `memo`-wrapped child breaks the memoization silently, because function props are compared by reference. The "stable" version, built with `useCallback` and an empty dependency array plus a functional `setState` updater (so it never closes over stale state), keeps the same reference across renders. `optimized` decides which one is actually wired up, letting you prove the difference by flipping one switch.
+
+### Header.jsx — the cascade, and React.memo
+
+```jsx
+function Header({ title, subtitle }) {
+  const renders = useRenderCount('Header');
+  ...
+}
+export const MemoHeader = memo(Header);
+```
+
+`Header`'s props (`title`, `subtitle`) never change after mount. In Unoptimized mode it still re-renders on every keystroke in the form below, because React does not compare props on your behalf by default — a parent re-render unconditionally re-runs its children so that React can *discover* whether their output changed. Reconciliation then diffs `Header`'s output, finds it byte-for-byte identical, and performs zero real DOM writes — the render CPU cost is paid regardless.
+
+`memo(Header)` inserts a shallow prop-equality check *before* the render call. Because `title` and `subtitle` are strings compared by value, `MemoHeader` sees `===` props on every subsequent `App` render and skips rendering the subtree entirely — no Virtual DOM produced, no diff performed, no wasted work.
+
+### Navbar.jsx — memo plus function props
+
+```jsx
+function Navbar({ activeLink, onNavigate }) { ... }
+export const MemoNavbar = memo(Navbar);
+```
+
+`Navbar` receives a string and a **function**. Functions are always compared by reference, so if `App` handed `MemoNavbar` a fresh inline arrow function every render, `memo` would see a "new" prop every time and re-render regardless of being wrapped — memo is defeated by an unstable callback. This is exactly why Optimized mode pairs `React.memo` on the child with `useCallback` on the parent: `useCallback` is what actually keeps the reference stable; `memo` is only as effective as the stability of what it's given.
+
+Clicking a nav link is the necessary counter-example: `activeLink` genuinely changes, so `Navbar` re-renders in *both* modes — `memo` skips unnecessary renders, it never skips renders that are actually required by a real prop change.
+
+### Footer.jsx — referential identity of non-primitive props
+
+```jsx
+const FOOTER_LINKS = ['GitHub', 'Docs', 'React DevTools'];
+
+function Footer({ appName }) { ... }
+export const MemoFooter = memo(Footer);
+```
+
+`FOOTER_LINKS` lives at module scope, created once when the module loads. If it were instead written inline as `links={['GitHub', 'Docs']}` inside JSX, a new array object would be born on every `App` render; `memo`'s `Object.is`-based shallow comparison (`[] !== []`) would fail even though the *contents* are identical, and `MemoFooter` would re-render every time despite looking "memoized." This is the single most common way engineers accidentally defeat `React.memo` in production code — passing array/object/function literals inline instead of holding stable references.
+
+### Section.jsx — memo cannot skip real work
+
+```jsx
+function Section({ form, onFieldChange, query, sortAsc, onQueryChange, onSortToggle, optimized }) { ... }
+export const MemoSection = memo(Section);
+```
+
+`Section` is memoized too, in Optimized mode — but typing in the form changes `form` on every keystroke, so its props are genuinely different each time and it re-renders in both modes. This is correct behavior, not a memo failure: `Section` displays the input values, so it *must* re-render for the UI to stay in sync. `React.memo` — like any memoization — only pays off when it's plausible for the inputs to repeat; it cannot and should not skip work the output actually depends on.
+
+### ExpensiveList.jsx — useMemo as a computation cache
+
+```jsx
+const visibleItems = useMemo(() => {
+  const t0 = performance.now();
+  const q = query.trim().toLowerCase();
+  const filtered = ITEMS.filter((item) => {
+    burnCpu(item.id); // artificial weight — this is the "expensive" part
+    return item.name.includes(q);
+  });
+  filtered.sort((a, b) => (sortAsc ? a.price - b.price : b.price - a.price));
+  ...
+  return filtered;
+}, [query, sortAsc]); // ← the cache key. Nothing else can invalidate it.
+```
+
+`ExpensiveList` filters and sorts a 2,000-item array (`ITEMS`, generated once at module load) with an artificial CPU-burning step per item so the recompute cost is measurable in milliseconds. `useMemo` caches the *result* of this computation and keyed on `[query, sortAsc]`: on any other render — say, `Section` re-rendered only because the *Message* field changed — React returns the cached array without ever invoking the filter/sort function. An effect after every commit reports `RECOMPUTED … ms (deps changed)` or `useMemo CACHE HIT (deps unchanged)` to the render log, making the cache behavior observable rather than assumed.
+
+This component is exported both plain and wrapped:
+
+```jsx
+export const MemoExpensiveList = memo(ExpensiveList);
+```
+
+`memo` and `useMemo` operate at different layers, and this file is the clearest place in the repo to see it: `memo` can skip the *entire render function call* when props are unchanged — in Optimized mode, typing your name in the form never even reaches `ExpensiveList`, so there is no "cache hit" log line, because there was no render at all. `useMemo` only ever helps *inside* a render that is already happening — it cannot prevent the render itself.
+
+### useRenderCount.js and useFlashOnRender.js — making renders observable
+
+```js
+export function useRenderCount(name) {
+  const renders = useRef(0);
+  renders.current += 1; // incremented during render — cheap and ref-safe
+  useEffect(() => {
+    logRender(name, renders.current); // runs after every commit, no deps
+  });
+  return renders.current;
+}
+```
+
+The counter increments synchronously during render (a `ref` mutation causes no re-render of its own), and is reported from a dependency-less `useEffect`, which React guarantees to run after *every* commit — an honest signal of "this component rendered and React flushed it to the DOM." Because the ref resets on unmount, flipping the optimized switch (a type change, see above) visibly resets each card's local badge to 1.
+
+```js
+export function useFlashOnRender() {
+  const ref = useRef(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.classList.remove('render-flash');
+    void el.offsetWidth; // force reflow so the animation restarts from 0
+    el.classList.add('render-flash');
+  });
+  return ref;
+}
+```
+
+Same dependency-less-effect trick drives the visual flash: if `React.memo` skipped a component, its effect never runs, and the card stays visually dark — the flash is therefore a faithful proxy for "React actually re-ran and committed this component," not just "time passed."
+
+### renderLog.js and RenderMonitor.jsx — an external store via useSyncExternalStore
+
+```js
+// renderLog.js
+export function subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); }
+export function getSnapshot() { return snapshot; }
+```
+
+```jsx
+// RenderMonitor.jsx
+const { entries, counts } = useSyncExternalStore(subscribe, getSnapshot);
+```
+
+The render log is intentionally kept **outside** React state. If render counts were tracked with `useState`, writing "Header rendered" would itself trigger a re-render, which would log another event, in an infinite feedback loop. Instead, components push events into a plain module-scoped store from inside `useEffect` (i.e., after React has already committed), and only `RenderMonitor` subscribes to it, via `useSyncExternalStore` — React's sanctioned primitive for reading mutable external state safely (including under concurrent rendering, where a store could otherwise be read inconsistently mid-render). Note also that `RenderMonitor` deliberately does not call `useRenderCount` on itself, since it cannot observe the store it feeds into without recreating the same loop; its own render count is tracked in a private, unreported ref.
+
+### main.jsx — why StrictMode is deliberately off
+
+```jsx
+// NOTE: We deliberately do NOT wrap the app in <React.StrictMode>.
+createRoot(document.getElementById('root')).render(<App />);
+```
+
+`StrictMode` intentionally double-invokes render functions in development to help surface impure renders. In this lab, that would double every render counter and confuse the very lesson the counters exist to teach. It is off here for pedagogical clarity only — the repository is explicit that real applications should keep `StrictMode` on.
+
+## Getting Started
+
+The scripts below are copied directly from `package.json`:
 
 ```bash
 npm install
-npm run dev      # → http://localhost:5173
+npm run dev       # vite       → http://localhost:5173
+npm run build     # vite build
+npm run preview   # vite preview
 ```
 
-No backend, no state libraries — just React 18 + Vite, so what you observe is React's native behavior with zero noise.
+No backend and no state-management library are involved — dependencies are limited to `react`, `react-dom`, `vite`, and `@vitejs/plugin-react` — so everything observed while running the app is React 18's native behavior.
 
-## Component architecture
+A suggested walkthrough once the dev server is running:
 
-```
-App  (owns ALL state: mode switch, form, filter, sort, active nav link)
-├── ControlPanel     Unoptimized/Optimized switch + "Force re-render" button
-├── Header           receives 2 strings that never change
-├── Navbar           receives a string + a FUNCTION (the useCallback lesson)
-├── Section          the controlled form (its props change on every keystroke)
-│   └── ExpensiveList   2,000 items filtered + sorted inside useMemo
-├── Footer           receives 1 string that never changes
-└── RenderMonitor    live console — subscribes to an external render log
-```
+1. Type in the form while in **Unoptimized** mode. `Header`, `Navbar`, and `Footer` all flash even though their props never change.
+2. Click **Force App re-render**. Every card flashes again, even though the bumped state is never displayed — proof that React cannot know a render is pointless until it runs it.
+3. Flip to **Optimized** and type again. Only `App` and `Section` flash; `memo` stopped the cascade at `Header`, `Navbar`, and `Footer`.
+4. Click a nav link while still Optimized. `Navbar` flashes — its `activeLink` prop genuinely changed, so `memo` correctly lets it through.
+5. Compare typing in the **filter** field vs. the **message** field: both re-render `ExpensiveList`, but the monitor reports `RECOMPUTED … ms` for one and `useMemo CACHE HIT` for the other.
 
-## The 5-minute guided tour
+## React Compiler and the Future of Manual Memoization
 
-1. **Type your name** in the form (mode: *Unoptimized*). Every card flashes — Header, Navbar, Footer included — even though their props are byte-for-byte identical. The monitor shows the whole cascade landing within the same few milliseconds: one reconciliation pass.
-2. **Press "Force App re-render"**. The bumped counter isn't displayed anywhere, yet every card flashes. React can't know a render is pointless until it runs it.
-3. **Flip the switch to *Optimized*** and type again. Only App and Section flash. Header, Navbar and Footer stay dark — `React.memo` compared their props, found them identical, and skipped their entire subtrees.
-4. **Click a nav link** while still Optimized. Navbar flashes! Memo is not a freezer: its `activeLink` prop *really* changed, so it *really* re-rendered. Header and Footer stay quiet.
-5. **Type in "Filter the big list"** vs. **type in "Message"** (mode: *Unoptimized*). Both re-render ExpensiveList, but the monitor tells two different stories: `RECOMPUTED … in Nms (deps changed)` vs. `useMemo CACHE HIT (deps unchanged)`. Same render, different cost — that's `useMemo`.
+Every optimization demonstrated here — `React.memo`, `useCallback`, `useMemo`, and the discipline of holding stable references for arrays and objects — is manual: the engineer decides which boundaries are worth a memoization check and pays a small comparison cost at every one of them, even the ones (like `Footer`) that are cheap enough not to matter.
 
-## Concept → exact file & line
+React Compiler changes that calculus. It statically analyzes component and hook code and inserts memoization automatically wherever it is safe and beneficial, effectively auto-generating the equivalent of `memo`/`useMemo`/`useCallback` boundaries without the developer writing them by hand. In a React-Compiler-compiled version of this lab, the "Unoptimized" and "Optimized" modes shown here would largely converge: the compiler would infer that `Header`'s and `Footer`'s props are unchanged and skip their re-renders, and it would stabilize `App`'s handlers automatically, without `useCallback` in sight.
 
-| Concept | Where to see it | What to look for |
-|---|---|---|
-| **Virtual DOM** — why it exists | `src/main.jsx:6` | React owns one real DOM node; your components only produce JS objects. |
-| **Why parents cascade renders to children** | `src/components/Header.jsx:10` | Header's props never change, yet it re-renders on every keystroke in Unoptimized mode. |
-| **The render cascade, from the parent's side** | `src/App.jsx:15` | All state lives here; every setState re-runs App and (by default) every child. |
-| **Reconciliation / diffing on a keystroke** | `src/components/Section.jsx:18` | One keystroke → new Virtual DOM tree → diff finds ONE changed attribute → one real DOM write. |
-| **Keyed list diffing** | `src/components/Navbar.jsx:31` and `src/components/ExpensiveList.jsx:91` | Stable `key`s let the diff match old/new list items instead of recreating them. |
-| **Element type drives reconciliation (remount)** | `src/App.jsx:71` and `src/hooks/useRenderCount.js:16` | Flipping the mode swaps `Header` ↔ `memo(Header)` — a *type* change, so React tears down and remounts. Watch each card's local badge reset to 1 while the monitor's cumulative chips keep counting. |
-| **`React.memo`** | `src/components/Header.jsx:34` | Shallow prop comparison; identical props → subtree skipped entirely. |
-| **memo needs stable references (arrays/objects)** | `src/components/Footer.jsx:7` | Module-level `FOOTER_LINKS`; an inline array literal would break memo silently. |
-| **memo + function props → `useCallback`** | `src/components/Navbar.jsx:11` and `src/App.jsx:40` | The same handler exists in "unstable" and "stable" (useCallback) versions; the mode decides which one children get. |
-| **memo can't skip real changes** | `src/components/Section.jsx:12` | Section is memoized too, but its props genuinely change per keystroke — so it renders. Correctly. |
-| **`useMemo` — caching an expensive computation** | `src/components/ExpensiveList.jsx:34` | Filter+sort of 2,000 items with artificial CPU weight; `[query, sortAsc]` is the cache key. |
-| **useMemo cache hit vs. recompute, live** | `src/components/ExpensiveList.jsx:66` and `src/components/Section.jsx:73` | The monitor prints `CACHE HIT` or `RECOMPUTED … ms` after every list render. |
-| **memo and useMemo are different layers** | `src/components/ExpensiveList.jsx:114` | memo skips the whole render; useMemo only skips work *inside* a render that already happened. |
-| **State change ≠ visual change** | `src/components/ControlPanel.jsx:26` | The force-render button bumps a value nobody displays — React still re-renders. |
-| **Render vs. commit; counting honestly** | `src/hooks/useRenderCount.js:8` | Ref counts the render; an effect with no dep array reports each *committed* render. |
-| **Making renders visible** | `src/hooks/useFlashOnRender.js:7` | An every-commit effect restarts a CSS animation; no render → no effect → no flash. |
-| **Observing renders without causing renders** | `src/lib/renderLog.js:5` and `src/components/RenderMonitor.jsx:10` | The log lives *outside* React; only the monitor subscribes, via `useSyncExternalStore` — anything else would loop forever. |
+That does not make this repository's lessons obsolete — it makes them more important to have internalized once, and less important to hand-apply forever:
 
-All of these anchors are marked in the source with `[CONCEPT: …]` comments — `grep -rn "CONCEPT" src/` lists every one.
+- The **mental model** (why children re-render by default, what reconciliation actually diffs, why referential equality is the currency memoization spends) is exactly what the compiler is automating; understanding it is what lets you read compiler output, debug a case the compiler couldn't safely optimize (e.g., a ref mutated during render, or a component escaping the compiler's whitelisted patterns), or reason about performance in a codebase not yet on the compiler.
+- The **instrumentation** in this repo (`useRenderCount`, `useFlashOnRender`, the `renderLog` external store) remains a valid, compiler-independent way to verify — rather than assume — that a memoization boundary (manual or compiler-inserted) is doing what you think it's doing.
+- `useMemo`'s specific job — caching an *expensive computed value*, as opposed to skipping a *component render* — is a distinction the compiler also automates for eligible code, but the underlying reasoning (cache key correctness, when memoizing a computation is actually worth it) still needs a human decision at the boundary of what's "expensive."
 
-## The mental model, in four sentences
+In short: this lab teaches the primitives React Compiler exists to stop making you write by hand. Knowing them well is what will let you evaluate, trust, and eventually debug the compiler's output rather than treat it as a black box.
 
-1. The **Virtual DOM** exists because your components describe the *entire* UI on every render, and something has to figure out the minimal set of real DOM mutations — real DOM writes are slow, JS object comparisons are cheap.
-2. **Reconciliation** is that figuring-out: React walks old and new element trees together; same type → update in place, different type → tear down and rebuild, lists → match by `key`.
-3. A parent's state change re-renders **all** its children by default — not because their props changed, but because React must re-run them to *find out* if their output changed; the Virtual DOM protects the real DOM from waste, not your CPU.
-4. `React.memo` (skip the component if props are `===`), `useCallback` (keep function props `===`), and `useMemo` (skip a computation if its deps are `===`) are how you tell React "you don't need to run this to know nothing changed" — worth it for expensive subtrees and hot paths, pure overhead for a cheap `<Footer>` in an app that renders twice a minute.
+## Further Reading / Related Repos
 
-## Notes on the instrumentation
+Part of Cristian Sifuentes' series of focused, single-concept React repositories under [github.com/CristianSifuentes](https://github.com/CristianSifuentes):
 
-- **StrictMode is intentionally off** (`src/main.jsx`) — its deliberate double-rendering in dev would show 2× counts and muddy the lesson. Keep it on in real apps.
-- The **local badge** on each card counts renders *since mount*; the **monitor chips** count *since page load*. When they disagree after flipping the mode, you've just witnessed a remount.
-- The monitor itself re-renders on every log entry (that's its job) but keeps itself out of the log to avoid an infinite feedback loop.
-
-## Self-check questions
-
-After playing with the lab, you should be able to answer these the way a senior React engineer would:
-
-1. In *Unoptimized* mode, typing one character makes Header, Navbar and Footer flash — yet if you inspect the real DOM, none of their nodes were touched. Explain what React actually did with those three components, and why "the Virtual DOM makes React fast" is only half true here.
-2. You flip the switch to *Optimized* and Navbar stops flashing while you type — but if `onNavigate` were passed as a plain inline arrow function instead of the `useCallback` version, Navbar would flash on every keystroke again *despite* being wrapped in `React.memo`. Why, exactly?
-3. When you flip the mode switch, every card's local render badge resets to 1, but the Render Monitor's cumulative counters keep growing. What did the reconciliation algorithm decide at that moment, and what triggered that decision?
-4. Typing in the **Message** field re-renders `ExpensiveList` (in Unoptimized mode) but the monitor reports a *cache hit*, while typing in the **filter** field reports *recomputed in N ms*. What is `useMemo` comparing to tell the two situations apart — and why doesn't `React.memo` on `MemoExpensiveList` make `useMemo` redundant?
-5. Your teammate proposes wrapping every component in the codebase in `React.memo` "for performance." Using Footer (one string prop, trivial output) and Section (props change on every keystroke) as your two examples from this lab, argue when memo pays for itself and when it's just extra comparison work.
-
-## Phase 2 (not included yet)
-
-This same architecture is designed to later compare **local vs. global state** strategies (prop drilling vs. Context API vs. external stores) with the identical render instrumentation. For now, the lab focuses exclusively on the rendering engine.
+- [ACHooks](https://github.com/CristianSifuentes/ACHooks) — Advanced/custom React hooks patterns.
+- [CRUP](https://github.com/CristianSifuentes/CRUP) — Create, Read, Update, (Patch/Delete) patterns in React.
+- [POptimizationCodeSplitting-](https://github.com/CristianSifuentes/POptimizationCodeSplitting-) — Performance optimization via code splitting.
+- **RCP** — this repo: rendering performance, memoization boundaries, and the render cascade.
+- [ILGState-](https://github.com/CristianSifuentes/ILGState-) — Local vs. global state strategies.
+- [ATypeScript](https://github.com/CristianSifuentes/ATypeScript) — Advanced TypeScript patterns.
+- [SAPatterns](https://github.com/CristianSifuentes/SAPatterns) — Software architecture patterns.
+- [tsconfig_](https://github.com/CristianSifuentes/tsconfig_) — TypeScript configuration deep dives.
+- [rxt-mastery_](https://github.com/CristianSifuentes/rxt-mastery_) — React + TypeScript mastery notes.
+- [React-State-Data-Management](https://github.com/CristianSifuentes/React-State-Data-Management) — State and data management strategies in React.
+- [Architectural-Server-Side-Paradigms](https://github.com/CristianSifuentes/Architectural-Server-Side-Paradigms) — Server-side architectural paradigms.
+- [React-Essential-2026-Skills](https://github.com/CristianSifuentes/React-Essential-2026-Skills) — Essential React skills going into 2026.
+- [React-Advanced-Patterns-Performance](https://github.com/CristianSifuentes/React-Advanced-Patterns-Performance) — Advanced React patterns focused on performance.
+- [agentReact-](https://github.com/CristianSifuentes/agentReact-) — React in agent-driven / AI-assisted workflows.
+- [_ReactHooks](https://github.com/CristianSifuentes/_ReactHooks) — Core React hooks reference.
+- [_PropDrillingReact](https://github.com/CristianSifuentes/_PropDrillingReact) — Prop drilling: problems and alternatives.
+- [ReactAdvancedConceptsStudio_](https://github.com/CristianSifuentes/ReactAdvancedConceptsStudio_) — Studio of advanced React concepts.
